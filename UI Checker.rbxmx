@@ -1,0 +1,714 @@
+<roblox version='4'><External>null</External><External>nil</External><Item class='Script' referent='RBXMain'><Properties><string name='Name'>UI Checker</string><ProtectedString name='Source'>if not plugin then return end
+local toolbar = plugin:CreateToolbar(&quot;UI Checker&quot;)
+local toggle = toolbar:CreateButton(&quot;UIChecker&quot;, &quot;Inspect screen interfaces&quot;, &quot;rbxasset://textures/StudioSharedUI/Search.png&quot;, &quot;UI Checker&quot;)
+toggle.ClickableWhenViewportHidden = true
+local dock = plugin:CreateDockWidgetPluginGuiAsync(&quot;UIChecker_v1&quot;,
+    DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Right, false, false, 410, 620, 340, 280))
+dock.Title = &quot;UI Checker&quot;
+toggle.Click:Connect(function() dock.Enabled = not dock.Enabled end)
+local function sync() toggle:SetActive(dock.Enabled) end
+dock:GetPropertyChangedSignal(&quot;Enabled&quot;):Connect(sync)
+sync()
+require(script.UI)(plugin, dock)
+</ProtectedString></Properties><Item class='ModuleScript' referent='RBXFix'><Properties><string name='Name'>Fix</string><ProtectedString name='Source'>local history = game:GetService(&quot;ChangeHistoryService&quot;)
+return function(row)
+    local edit = row.edit
+    assert(game:GetService(&quot;RunService&quot;):IsEdit(),&quot;Stop playtesting before fixing.&quot;)
+    local target = edit.target
+    assert(row.object:IsDescendantOf(game) and target.Parent==edit.parent and
+        (target==row.object or target.Parent==row.object) and target[edit.property]==edit.before,
+        &quot;Target changed. Rescan before fixing.&quot;)
+    if edit.property==&quot;CornerRadius&quot; then
+        assert(target.TopRightRadius==edit.before and target.BottomLeftRadius==edit.before
+            and target.BottomRightRadius==edit.before,&quot;Corners changed. Rescan.&quot;)
+    end
+    local id = history:TryBeginRecording(&quot;UICheckerFix&quot;,&quot;UI Checker - &quot;..edit.property)
+    assert(id,&quot;Studio cannot start an undo recording. No change made.&quot;)
+    local ok,err = pcall(function() target[edit.property]=edit.after end)
+    history:FinishRecording(id,ok and Enum.FinishRecordingOperation.Commit or Enum.FinishRecordingOperation.Cancel)
+    if not ok then error(err,0) end
+end
+</ProtectedString></Properties></Item> <Item class='ModuleScript' referent='RBXGeometry'><Properties><string name='Name'>Geometry</string><ProtectedString name='Source'>local G = {}
+function G.box(center, size, rotation)
+    local a = math.rad(rotation)
+    local x = Vector2.new(math.cos(a), math.sin(a)) * size.X/2
+    local y = Vector2.new(-math.sin(a), math.cos(a)) * size.Y/2
+    return {center-x-y, center+x-y, center+x+y, center-x+y}
+end
+
+function G.rect(o)
+    return G.box(o.AbsolutePosition + o.AbsoluteSize/2, o.AbsoluteSize, o.AbsoluteRotation)
+end
+
+-- Clip one convex polygon against another, keeping the inside of each edge.
+function G.clip(poly, mask)
+    for i, a in ipairs(mask) do
+        if #poly == 0 then break end
+        local edge = mask[i % #mask + 1] - a
+        local prev = poly[#poly]
+        local d = edge:Cross(prev-a)
+        local out = {}
+        for _, p in ipairs(poly) do
+            local e = edge:Cross(p-a)
+            if (e &gt;= 0) ~= (d &gt;= 0) then
+                table.insert(out, prev + (p-prev)*(d/(d-e)))
+            end
+            if e &gt;= 0 then table.insert(out,p) end
+            prev,d = p,e
+        end
+        poly = out
+    end
+    return poly
+end
+
+function G.area(poly)
+    local area = 0
+    for i=2,#poly-1 do
+        area += (poly[i]-poly[1]):Cross(poly[i+1]-poly[1])
+    end
+    return math.abs(area)/2
+end
+
+function G.visible(o, root, poly)
+    local p = o.Parent
+    local scroll, uncertain = false,false
+    while p and p ~= root do
+        if p:IsA(&quot;GuiObject&quot;) and p.ClipsDescendants then
+            if p.AbsoluteRotation%360 ~= 0 or o.AbsoluteRotation%360 ~= 0 then
+                uncertain = true
+            else
+                if p.AbsoluteSize.X &lt;= 0 or p.AbsoluteSize.Y &lt;= 0 then return {},true,true end
+                poly = G.clip(poly,G.rect(p))
+            end
+            scroll = scroll or p:IsA(&quot;ScrollingFrame&quot;)
+        end
+        p = p.Parent
+    end
+    return poly,scroll,uncertain
+end
+return G
+</ProtectedString></Properties></Item> <Item class='ModuleScript' referent='RBXOffscreen'><Properties><string name='Name'>Offscreen</string><ProtectedString name='Source'>local G = require(script.Parent.Geometry)
+return function(c,r)
+    if r.scroll then return end
+    local area = G.area(r.poly)
+    local inside = G.area(G.clip(r.poly,c.bounds))
+    if area-inside&lt;=math.max(1,math.sqrt(area)*.5) then return end
+    local o = r.gui
+    local full = inside&lt;.01
+    local soft = r.uncertain or not o:IsA(&quot;GuiButton&quot;)
+    c.add(r,&quot;Offscreen&quot;,full and &quot;full&quot; or &quot;partial&quot;,soft and &quot;Info&quot; or (full and &quot;Error&quot; or &quot;Warning&quot;),
+        full and &quot;Fully outside the screen&quot; or &quot;Partly outside the screen&quot;,
+        &quot;Check AnchorPoint, scale, offsets and size constraints.&quot;)
+end
+</ProtectedString></Properties></Item> <Item class='ModuleScript' referent='RBXOverflow'><Properties><string name='Name'>Overflow</string><ProtectedString name='Source'>local G = require(script.Parent.Geometry)
+return function(c,r)
+    local o = r.gui
+    if not (o:IsA(&quot;TextLabel&quot;) or o:IsA(&quot;TextButton&quot;) or o:IsA(&quot;TextBox&quot;)) then return end
+    if o.TextTransparency &gt;= 1 or o.ContentText == &quot;&quot; then return end
+    local b,s = o.TextBounds,o.AbsoluteSize
+    local pad = o:FindFirstChildOfClass(&quot;UIPadding&quot;)
+    local function px(u,n) return u.Scale*n + u.Offset*r.scale end
+    local l,t,right,bot = 0,0,0,0
+    if pad then
+        l,right = px(pad.PaddingLeft,s.X),px(pad.PaddingRight,s.X)
+        t,bot = px(pad.PaddingTop,s.Y),px(pad.PaddingBottom,s.Y)
+    end
+    local room = s-Vector2.new(l+right,t+bot)
+    if not o.TextFits or b.X &gt; room.X+1 or b.Y &gt; room.Y+1 then
+        local soft = o.TextScaled or o.TextTruncate ~= Enum.TextTruncate.None or o:IsA(&quot;TextBox&quot;)
+        c.add(r,&quot;Overflow&quot;,&quot;fit&quot;,soft and &quot;Info&quot; or &quot;Error&quot;,
+            (&quot;Text may overflow (%d x %d in %d x %d available)&quot;):format(b.X,b.Y,room.X,room.Y),
+            &quot;Increase the text area or wrap into a taller box.&quot;)
+    end
+    if o.TextScaled then
+        local constraint = o:FindFirstChildOfClass(&quot;UITextSizeConstraint&quot;)
+        if b.Y+0.5 &lt; c.opt.text or (constraint and constraint.MaxTextSize*r.scale &lt; c.opt.text) then
+            c.add(r,&quot;Overflow&quot;,&quot;small&quot;,&quot;Info&quot;,&quot;Scaled text may be below &quot;..c.opt.text..&quot; px&quot;,
+                &quot;Allow more space and set a readable UITextSizeConstraint minimum.&quot;)
+        end
+    end
+    if b.X*b.Y &lt;= 0 then return end
+    local x,y = o.TextXAlignment.Name,o.TextYAlignment.Name
+    local dx = (room.X-b.X)*(x==&quot;Left&quot; and 0 or x==&quot;Right&quot; and 1 or .5)
+    local dy = (room.Y-b.Y)*(y==&quot;Top&quot; and 0 or y==&quot;Bottom&quot; and 1 or .5)
+    local offset = Vector2.new(l+dx,t+dy)+(b-s)/2
+    local a = math.rad(o.AbsoluteRotation)
+    local rotated = Vector2.new(offset.X*math.cos(a)-offset.Y*math.sin(a),offset.X*math.sin(a)+offset.Y*math.cos(a))
+    local poly = G.box(o.AbsolutePosition+s/2+rotated,b,o.AbsoluteRotation)
+    local visible,scroll,uncertain = G.visible(o,c.root,poly)
+    if not scroll and G.area(visible)+math.max(b.X,b.Y) &lt; b.X*b.Y then
+        c.add(r,&quot;Overflow&quot;,&quot;clip&quot;,(uncertain or o.RichText) and &quot;Info&quot; or &quot;Warning&quot;,
+            &quot;An ancestor clips the text bounds&quot;,&quot;Move the text inside its clipping parent or enlarge that parent.&quot;)
+    end
+end
+</ProtectedString></Properties></Item> <Item class='ModuleScript' referent='RBXOverlap'><Properties><string name='Name'>Overlap</string><ProtectedString name='Source'>local G = require(script.Parent.Geometry)
+local function span(poly,axis)
+    local lo,hi = math.huge,-math.huge
+    for _,p in ipairs(poly) do
+        local v = p:Dot(axis)
+        lo,hi = math.min(lo,v),math.max(hi,v)
+    end
+    return lo,hi
+end
+
+local function thickness(poly)
+    local min = math.huge
+    for i,p in ipairs(poly) do
+        local edge = poly[i%#poly+1]-p
+        if edge.Magnitude&gt;.001 then
+            local lo,hi = span(poly,Vector2.new(-edge.Y,edge.X).Unit)
+            min = math.min(min,hi-lo)
+        end
+    end
+    return min
+end
+
+local function order(a,b)
+    if a.screen~=b.screen then return a.screen.DisplayOrder-b.screen.DisplayOrder end
+    local x,y = a.original,b.original
+    if a.screen.ZIndexBehavior==Enum.ZIndexBehavior.Sibling then
+        local ancestors = {}
+        while x~=a.screen do ancestors[x.Parent]=x x=x.Parent end
+        while not ancestors[y.Parent] do y=y.Parent end
+        x=ancestors[y.Parent]
+        if not x:IsA(&quot;GuiObject&quot;) or not y:IsA(&quot;GuiObject&quot;) then return 0 end
+    end
+    return x.ZIndex-y.ZIndex
+end
+
+return function(c)
+    local list = {}
+    for _,r in ipairs(c.buttons) do
+        c.step()
+        local poly = G.clip(r.poly,c.bounds)
+        if G.area(poly)&gt;.01 then
+            r.hit = poly
+            r.left,r.right = span(poly,Vector2.xAxis)
+            r.top,r.bottom = span(poly,Vector2.yAxis)
+            table.insert(list,r)
+        end
+    end
+    table.sort(list,function(a,b) return a.left&lt;b.left end)
+    for i,a in ipairs(list) do
+        for j=i+1,#list do
+            c.step()
+            if c.full() then return end
+            local b = list[j]
+            if b.left&gt;=a.right then break end
+            if not (a.focus or b.focus) or b.top&gt;=a.bottom or a.top&gt;=b.bottom then continue end
+            if a.gui:IsDescendantOf(b.gui) or b.gui:IsDescendantOf(a.gui) then continue end
+            local intersection = G.clip(a.hit,b.hit)
+            if G.area(intersection)&lt;.1 or thickness(intersection)&lt;=c.opt.tolerance then continue end
+            local delta = order(a,b)
+            local back,front = a,b
+            if delta&gt;0 or (delta==0 and a.key&gt;b.key) then back,front=b,a end
+            local note = delta==0 and &quot;Intersects (draw order tied): &quot; or &quot;Covered by: &quot;
+            if not back.focus then back,front=front,back note=&quot;Intersects: &quot; end
+            local soft = delta==0 or a.screen~=b.screen or a.uncertain or b.uncertain
+            c.add(back,&quot;Overlap&quot;,front.key,soft and &quot;Info&quot; or &quot;Warning&quot;,note..front.original:GetFullName(),
+                &quot;Separate the hit areas or hide the inactive layer.&quot;)
+        end
+    end
+end
+</ProtectedString></Properties></Item> <Item class='ModuleScript' referent='RBXScanner'><Properties><string name='Name'>Scanner</string><ProtectedString name='Source'>local G = require(script.Parent.Geometry)
+local overflow = require(script.Parent.Overflow)
+local overlap = require(script.Parent.Overlap)
+local offscreen = require(script.Parent.Offscreen)
+local touch = require(script.Parent.Touch)
+local style = require(script.Parent.Style)
+local S = {}
+function S.sizes(opt)
+    local sizes = {}
+    local function add(label,x,y,touch)
+        table.insert(sizes,{name=label..&quot; &quot;..x..&quot;x&quot;..y,size=Vector2.new(x,y),touch=touch})
+    end
+    add(&quot;Phone&quot;,390,844,true)
+    add(&quot;Tablet&quot;,1024,768,true)
+    add(&quot;Desktop&quot;,1920,1080,false)
+    if opt.width&gt;0 or opt.height&gt;0 then
+        assert(opt.width&gt;0 and opt.height&gt;0,&quot;Set both custom dimensions, or zero for both.&quot;)
+        add(&quot;Custom&quot;,opt.width,opt.height,true)
+    end
+    return sizes
+end
+
+local function scope(selected)
+    local screens,seen = {},{}
+    local function include(s)
+        if s and s.Enabled and not seen[s] then
+            seen[s] = true
+            table.insert(screens,s)
+        end
+    end
+    if #selected == 0 then
+        for _,s in ipairs(game.StarterGui:GetDescendants()) do
+            if s:IsA(&quot;ScreenGui&quot;) then include(s) end
+        end
+    else
+        for _,o in ipairs(selected) do
+            if o:IsA(&quot;ScreenGui&quot;) then include(o)
+            elseif o:IsA(&quot;GuiObject&quot;) then include(o:FindFirstAncestorWhichIsA(&quot;ScreenGui&quot;)) end
+        end
+    end
+    return screens
+end
+
+function S.run(selected,opt,progress,alive,unloading)
+    local screens = scope(selected)
+    assert(#screens&gt;0,&quot;Select UI in an enabled ScreenGui or clear selection to scan StarterGui.&quot;)
+    local results,lookup,skipped = {},{},0
+    local capped = false
+    local deadline = os.clock()+.005
+    local function step()
+        if os.clock()&gt;deadline then
+            task.wait()
+            assert(alive(),&quot;Scan cancelled&quot;)
+            deadline = os.clock()+.005
+        end
+    end
+    local host = Instance.new(&quot;ScreenGui&quot;)
+    host.Name = &quot;UICheckerPreview&quot;
+    host.Archivable = false
+    host.ScreenInsets = Enum.ScreenInsets.None
+    local cleanup = unloading and unloading:Connect(function() host:Destroy() end)
+    local ok,err = pcall(function()
+        host.Parent = game:GetService(&quot;CoreGui&quot;)
+        for _,device in ipairs(S.sizes(opt)) do
+            progress(&quot;Checking &quot;..device.name)
+            local root = Instance.new(&quot;Frame&quot;)
+            root.Size = UDim2.fromOffset(device.size.X,device.size.Y)
+            root.Position = UDim2.fromOffset(-32000,0)
+            root.BackgroundTransparency = 1
+            root.ClipsDescendants = true
+            local c = {root=root,opt=opt,device=device,step=step,items={},buttons={},full=function() return capped end}
+            function c.add(r,kind,id,level,message,fix,edit)
+                if not r.focus then return end
+                local key = kind..&quot;|&quot;..r.key..&quot;|&quot;..id
+                if not lookup[key] then
+                    if #results&gt;=10000 then capped=true return end
+                    local row = {object=r.original,path=r.original:GetFullName(),key=key,kind=kind,
+                        level=level,message=message,fix=fix,edit=edit,sizes={}}
+                    lookup[key] = row
+                    table.insert(results,row)
+                end
+                table.insert(lookup[key].sizes,device.name)
+            end
+            local function map(src,dst,screen,focus,shown,key)
+                step()
+                focus = focus or table.find(selected,src) ~= nil
+                if src:IsA(&quot;GuiObject&quot;) then
+                    shown = shown and src.Visible and not (src:IsA(&quot;CanvasGroup&quot;) and src.GroupTransparency&gt;=1)
+                    if shown then
+                        table.insert(c.items,{original=src,gui=dst,screen=screen,focus=focus,key=key})
+                    end
+                end
+                local copies = dst:GetChildren()
+                local n,counts = 0,{}
+                for _,child in ipairs(src:GetChildren()) do
+                    step()
+                    if child.Archivable then
+                        n += 1
+                        local copy = copies[n]
+                        assert(copy and copy.Name==child.Name and copy.ClassName==child.ClassName,&quot;UI changed during clone. Retry.&quot;)
+                        local name = child.ClassName..&quot;:&quot;..child.Name
+                        counts[name] = (counts[name] or 0)+1
+                        if child:IsA(&quot;LuaSourceContainer&quot;) or child:IsA(&quot;LayerCollector&quot;) or child:IsA(&quot;Sound&quot;) or child:IsA(&quot;AudioPlayer&quot;) then
+                            copy:Destroy()
+                        else
+                            if copy:IsA(&quot;VideoFrame&quot;) then copy.Playing=false end
+                            map(child,copy,screen,focus,shown,key..&quot;/&quot;..#name..name..&quot;#&quot;..counts[name])
+                        end
+                    else
+                        skipped += 1
+                    end
+                end
+            end
+            root.Parent = host
+            for _,screen in ipairs(screens) do
+                local clone = screen:Clone()
+                if clone then
+                    local path = screen:GetFullName()
+                    local ordinal=1
+                    if screen.Parent then
+                        for _,other in ipairs(screen.Parent:GetChildren()) do
+                            if other==screen then break end
+                            if other:IsA(&quot;ScreenGui&quot;) and other.Name==screen.Name then ordinal+=1 end
+                        end
+                    end
+                    map(screen,clone,screen,#selected==0,true,path..&quot;#&quot;..ordinal)
+                    local layer = Instance.new(&quot;Frame&quot;)
+                    layer.Size = UDim2.fromScale(1,1)
+                    layer.BackgroundTransparency = 1
+                    layer.Parent = root
+                    for _,child in ipairs(clone:GetChildren()) do child.Parent = layer end
+                    clone:Destroy()
+                else skipped += 1 end
+            end
+            task.wait()
+            task.wait()
+            assert(alive(),&quot;Scan cancelled&quot;)
+            c.bounds = G.rect(root)
+            for _,r in ipairs(c.items) do
+                step()
+                local o = r.gui
+                local poly,scroll,uncertain = G.visible(o,root,G.rect(o))
+                if G.area(poly) &gt; .01 then
+                    r.poly,r.scroll,r.uncertain = poly,scroll,uncertain
+                    local p = o
+                    r.scale = 1
+                    while p ~= root do
+                        local scale = p:FindFirstChildOfClass(&quot;UIScale&quot;)
+                        if scale then r.scale *= scale.Scale end
+                        p = p.Parent
+                    end
+                    if r.focus and G.area(G.clip(poly,c.bounds))&gt;.01 then overflow(c,r) end
+                    if r.focus then offscreen(c,r) end
+                    if o:IsA(&quot;GuiButton&quot;) and o.Interactable and o.Active then
+                        table.insert(c.buttons,r)
+                        touch(c,r)
+                    end
+                end
+            end
+            overlap(c)
+            style(c)
+            root:Destroy()
+        end
+    end)
+    if cleanup then cleanup:Disconnect() end
+    host:Destroy()
+    if not ok then error(err,0) end
+    return results,skipped,capped
+end
+return S
+</ProtectedString></Properties></Item> <Item class='ModuleScript' referent='RBXStyle'><Properties><string name='Name'>Style</string><ProtectedString name='Source'>local G = require(script.Parent.Geometry)
+-- Compare like siblings. Abstain when there is no strict majority.
+local function describe(value)
+    if typeof(value)==&quot;Color3&quot; then return &quot;#&quot;..value:ToHex() end
+    if typeof(value)==&quot;Font&quot; then
+        return (value.Family:match(&quot;([^/]+)%.json$&quot;) or value.Family)..&quot; &quot;..value.Weight.Name..&quot; &quot;..value.Style.Name
+    end
+    return tostring(value)
+end
+
+local function collect(group,r,individual)
+    local o = r.original
+    local function add(target,property,label,readOnly,count)
+        local value = count or target[property]
+        local column = group[label]
+        if not column then
+            column={entries={},counts={},max=0}
+            group[label]=column
+        end
+        local key = tostring(value)
+        local n = (column.counts[key] or 0)+1
+        column.counts[key]=n
+        if n&gt;column.max then
+            column.max,column.mode,column.key=n,value,key
+        end
+        table.insert(column.entries,{r=r,target=target,property=property,value=value,key=key,readOnly=readOnly})
+    end
+    if o.BackgroundTransparency&lt;1 then add(o,&quot;BackgroundColor3&quot;,&quot;Background&quot;) end
+    if o:IsA(&quot;TextLabel&quot;) or o:IsA(&quot;TextButton&quot;) or o:IsA(&quot;TextBox&quot;) then
+        if o.TextTransparency&lt;1 and r.gui.ContentText~=&quot;&quot; then
+            add(o,&quot;FontFace&quot;,&quot;Font&quot;)
+            add(o,&quot;TextColor3&quot;,&quot;Text color&quot;)
+            if not o.TextScaled then add(o,&quot;TextSize&quot;,&quot;Text size&quot;) end
+        end
+    elseif o:IsA(&quot;ImageButton&quot;) or o:IsA(&quot;ImageLabel&quot;) then
+        if o.ImageTransparency&lt;1 and o.Image~=&quot;&quot; then add(o,&quot;ImageColor3&quot;,&quot;Image tint&quot;) end
+    end
+    for _,class in ipairs({&quot;UICorner&quot;,&quot;UIStroke&quot;,&quot;UIPadding&quot;}) do
+        local component,count = nil,0
+        for _,child in ipairs(o:GetChildren()) do
+            if child.ClassName==class then count+=1 component=child end
+        end
+        add(nil,nil,class..&quot; count&quot;,true,count)
+        if count~=1 then continue end
+        if class==&quot;UICorner&quot; then
+            local radius = component.TopLeftRadius
+            if not individual then
+                add(component,&quot;CornerRadius&quot;,&quot;Corner radius&quot;)
+            else
+                for _,p in ipairs({&quot;TopLeftRadius&quot;,&quot;TopRightRadius&quot;,&quot;BottomLeftRadius&quot;,&quot;BottomRightRadius&quot;}) do
+                    add(component,p,p)
+                end
+            end
+        elseif class==&quot;UIStroke&quot; then
+            for _,p in ipairs({&quot;Enabled&quot;,&quot;Thickness&quot;,&quot;Color&quot;,&quot;Transparency&quot;,&quot;ApplyStrokeMode&quot;,&quot;LineJoinMode&quot;,&quot;StrokeSizingMode&quot;}) do
+                add(component,p,&quot;Stroke &quot;..p)
+            end
+        else
+            for _,side in ipairs({&quot;Left&quot;,&quot;Right&quot;,&quot;Top&quot;,&quot;Bottom&quot;}) do
+                add(component,&quot;Padding&quot;..side,&quot;Padding &quot;..side)
+            end
+        end
+    end
+end
+
+return function(c)
+    local groups = {}
+    for _,r in ipairs(c.items) do
+        c.step()
+        if not r.poly or G.area(G.clip(r.poly,c.bounds))&lt;1 then continue end
+        local parent = r.original.Parent
+        groups[parent]=groups[parent] or {}
+        local class=r.original.ClassName
+        local peers=groups[parent][class] or {}
+        groups[parent][class]=peers
+        table.insert(peers,r)
+    end
+    for _,classes in pairs(groups) do
+        for _,peers in pairs(classes) do
+            if #peers&lt;3 then continue end
+            local group={}
+            local individual=false
+            for _,r in ipairs(peers) do
+                c.step()
+                local u=r.original:FindFirstChildOfClass(&quot;UICorner&quot;)
+                if u and (u.TopLeftRadius~=u.TopRightRadius or u.TopLeftRadius~=u.BottomLeftRadius or u.TopLeftRadius~=u.BottomRightRadius) then
+                    individual=true
+                    break
+                end
+            end
+            for _,r in ipairs(peers) do c.step() collect(group,r,individual) end
+            for label,col in pairs(group) do
+                local n=#col.entries
+                if n&lt;3 or col.max&lt;=n/2 or col.max==n then continue end
+                for _,e in ipairs(col.entries) do
+                    c.step()
+                    if e.key==col.key or not e.r.focus then continue end
+                    local edit
+                    if not e.readOnly then
+                        edit={target=e.target,property=e.property,before=e.value,after=col.mode,parent=e.target.Parent}
+                    end
+                    c.add(e.r,&quot;Style&quot;,label..&quot;=&quot;..col.key,&quot;Info&quot;,
+                        label..&quot; is &quot;..describe(e.value)..&quot;. Most siblings use &quot;..describe(col.mode)..&quot;.&quot;,
+                        &quot;Match &quot;..describe(col.mode)..&quot; if this difference is unintended.&quot;,edit)
+                end
+            end
+        end
+    end
+end
+</ProtectedString></Properties></Item> <Item class='ModuleScript' referent='RBXTouch'><Properties><string name='Name'>Touch</string><ProtectedString name='Source'>local G = require(script.Parent.Geometry)
+return function(c,r)
+    if not c.device.touch or not r.focus then return end
+    local onScreen = G.clip(r.poly,c.bounds)
+    if G.area(onScreen)&lt;1 then return end
+    local s = r.gui.AbsoluteSize
+    if math.min(s.X,s.Y)+.01&lt;c.opt.touch then
+        c.add(r,&quot;Touch&quot;,&quot;small&quot;,r.uncertain and &quot;Info&quot; or &quot;Warning&quot;,
+            &quot;Button has a side below &quot;..c.opt.touch..&quot; px&quot;,
+            &quot;Enlarge the hit area or add a UISizeConstraint and recheck spacing.&quot;)
+    elseif not r.scroll and G.area(onScreen)&lt;c.opt.touch^2 then
+        c.add(r,&quot;Touch&quot;,&quot;clipped&quot;,&quot;Info&quot;,&quot;Clipping reduces the usable touch area&quot;,
+            &quot;Keep the full hit area inside the visible region.&quot;)
+    end
+end
+</ProtectedString></Properties></Item> <Item class='ModuleScript' referent='RBXUI'><Properties><string name='Name'>UI</string><ProtectedString name='Source'>local Scanner = require(script.Parent.Scanner)
+local Selection = game:GetService(&quot;Selection&quot;)
+local studio = settings().Studio
+local kinds = {&quot;All&quot;,&quot;Overflow&quot;,&quot;Overlap&quot;,&quot;Offscreen&quot;,&quot;Touch&quot;,&quot;Style&quot;}
+local fields = {{&quot;text&quot;,&quot;Text min&quot;,14},{&quot;tolerance&quot;,&quot;Overlap tolerance&quot;,2},
+    {&quot;touch&quot;,&quot;Button min&quot;,44},{&quot;width&quot;,&quot;Custom width&quot;,0},{&quot;height&quot;,&quot;Custom height&quot;,0}}
+local fix = require(script.Parent.Fix)
+return function(plugin,dock)
+    local colors = Enum.StudioStyleGuideColor
+    local bindings = setmetatable({},{__mode=&quot;k&quot;})
+    local function paint(o,role)
+        o.BackgroundColor3 = studio.Theme:GetColor(colors[role])
+        if o:IsA(&quot;TextButton&quot;) or o:IsA(&quot;TextLabel&quot;) or o:IsA(&quot;TextBox&quot;) then
+            o.TextColor3 = studio.Theme:GetColor(colors.MainText)
+        end
+    end
+    local function make(parent,class,role,height,text)
+        local o = Instance.new(class)
+        o.Size = UDim2.new(1,0,0,height)
+        o.BorderSizePixel = 0
+        if text then
+            o.Text = text
+            o.Font = Enum.Font.SourceSans
+            o.TextSize = 16
+            o.TextWrapped = true
+            if class==&quot;TextBox&quot; then o.ClearTextOnFocus = false end
+            if height==0 then
+                o.AutomaticSize = Enum.AutomaticSize.Y
+                o.TextXAlignment = Enum.TextXAlignment.Left
+                local pad = Instance.new(&quot;UIPadding&quot;,o)
+                pad.PaddingLeft,pad.PaddingRight = UDim.new(0,8),UDim.new(0,8)
+                pad.PaddingTop,pad.PaddingBottom = UDim.new(0,7),UDim.new(0,7)
+            end
+        end
+        bindings[o] = role
+        paint(o,role)
+        o.Parent = parent
+        return o
+    end
+    local connection = studio.ThemeChanged:Connect(function()
+        for o,role in pairs(bindings) do if o.Parent then paint(o,role) end end
+    end)
+    local function stack(parent,horizontal)
+        local layout = Instance.new(&quot;UIListLayout&quot;,parent)
+        layout.SortOrder = Enum.SortOrder.LayoutOrder
+        layout.Padding = UDim.new(0,5)
+        if horizontal then layout.FillDirection = Enum.FillDirection.Horizontal end
+    end
+    local function row(parent,n)
+        local bar = make(parent,&quot;Frame&quot;,&quot;MainBackground&quot;,30)
+        stack(bar,true)
+        return function(label,fn,class)
+            local o = make(bar,class or &quot;TextButton&quot;,class==&quot;TextLabel&quot; and &quot;MainBackground&quot; or &quot;Button&quot;,30,label)
+            o.Size = UDim2.new(1/n,-5,1,0)
+            if fn then o.Activated:Connect(fn) end
+            return o
+        end
+    end
+    local panel = make(dock,&quot;ScrollingFrame&quot;,&quot;MainBackground&quot;,0)
+    panel.Size = UDim2.fromScale(1,1)
+    panel.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    panel.CanvasSize = UDim2.new()
+    panel.ScrollBarThickness = 6
+    local pad = Instance.new(&quot;UIPadding&quot;,panel)
+    pad.PaddingLeft,pad.PaddingTop,pad.PaddingRight = UDim.new(0,10),UDim.new(0,10),UDim.new(0,14)
+    stack(panel)
+    local alive,busy,mark,cancel = true,false,nil,false
+    local function clear()
+        if mark then mark:Destroy() mark=nil end
+    end
+    plugin.Unloading:Connect(function() alive=false clear() connection:Disconnect() end)
+    local function locate(o)
+        clear()
+        if not o:IsDescendantOf(game) then return end
+        Selection:Set({o})
+        local screen = o:FindFirstAncestorWhichIsA(&quot;ScreenGui&quot;)
+        if not screen then return end
+        local h = Instance.new(&quot;ScreenGui&quot;)
+        mark = h
+        h.Archivable = false
+        h.Name = &quot;UICheckerSelection&quot;
+        h.ScreenInsets = screen.ScreenInsets
+        h.DisplayOrder = 100000
+        h.Parent = game:GetService(&quot;CoreGui&quot;)
+        local f = Instance.new(&quot;Frame&quot;,h)
+        f.BackgroundTransparency = .83
+        f.BackgroundColor3 = Color3.fromRGB(255,163,38)
+        f.BorderSizePixel = 0
+        local stroke = Instance.new(&quot;UIStroke&quot;,f)
+        stroke.Thickness,stroke.Color = 3,f.BackgroundColor3
+        local v = h.AbsoluteSize
+        local size = o.AbsoluteSize
+        local pos = o.AbsolutePosition-h.AbsolutePosition
+        f.Size = UDim2.fromOffset(math.clamp(size.X,8,math.max(8,v.X)),math.clamp(size.Y,8,math.max(8,v.Y)))
+        f.Position = UDim2.fromOffset(math.clamp(pos.X,0,math.max(0,v.X-8)),math.clamp(pos.Y,0,math.max(0,v.Y-8)))
+        f.Rotation = o.AbsoluteRotation
+        task.delay(2,function() if mark==h then clear() end end)
+    end
+    local prefix = &quot;UIChecker&quot;..game.GameId..&quot;p&quot;..game.PlaceId
+    local function read(key)
+        local ok,value = pcall(function() return plugin:GetSetting(prefix..key) end)
+        return ok and type(value)==&quot;table&quot; and value or {}
+    end
+    local saved,ignored = read(&quot;Options&quot;),{}
+    for _,key in ipairs(read(&quot;Ignored&quot;)) do ignored[key]=true end
+    local results,index,page,scope = {},1,1,{}
+    local scan,render
+    local controls = row(panel,3)
+    local run = controls(&quot;Scan&quot;,function()
+        if busy then cancel=true else scan(Selection:Get()) end
+    end)
+    local filter
+    filter = controls(&quot;All&quot;,function()
+        index = index%#kinds+1
+        filter.Text = kinds[index]
+        page=1
+        render()
+    end)
+    local status
+    local function persist()
+        local list = {}
+        for key in pairs(ignored) do table.insert(list,key) end
+        if not pcall(function() plugin:SetSetting(prefix..&quot;Ignored&quot;,list) end) then status.Text=&quot;Unable to save ignores&quot; end
+    end
+    controls(&quot;Reset ignores&quot;,function() ignored={} persist() render() end)
+    local inputs,settingsRows = {},{}
+    local settingsButton
+    settingsButton = row(panel,1)(&quot;Show thresholds and custom size&quot;,function()
+        local visible = not settingsRows[1].Visible
+        for _,bar in ipairs(settingsRows) do bar.Visible=visible end
+        settingsButton.Text=visible and &quot;Hide settings&quot; or &quot;Show thresholds and custom size&quot;
+    end)
+    for _,field in ipairs(fields) do
+        local pair = row(panel,2)
+        local bar = pair(field[2],nil,&quot;TextLabel&quot;).Parent
+        bar.Visible=false
+        table.insert(settingsRows,bar)
+        inputs[field[1]] = pair(tostring(saved[field[1]] or field[3]),nil,&quot;TextBox&quot;)
+    end
+    status = make(panel,&quot;TextLabel&quot;,&quot;MainBackground&quot;,0,&quot;Select UI or clear selection for StarterGui. Values in pixels.&quot;)
+    local nav = row(panel,3)
+    nav(&quot;Previous&quot;,function() page=math.max(1,page-1) render() end)
+    local count = nav(&quot;0 issues&quot;,nil,&quot;TextLabel&quot;)
+    nav(&quot;Next&quot;,function() page+=1 render() end)
+    local body = make(panel,&quot;Frame&quot;,&quot;MainBackground&quot;,0)
+    body.AutomaticSize = Enum.AutomaticSize.Y
+    render = function()
+        body:ClearAllChildren()
+        stack(body)
+        local ordered = {}
+        for _,level in ipairs({&quot;Error&quot;,&quot;Warning&quot;,&quot;Info&quot;}) do
+            for _,r in ipairs(results) do
+                if r.level==level and not ignored[r.key] and (index==1 or r.kind==kinds[index]) then
+                    table.insert(ordered,r)
+                end
+            end
+        end
+        local pages = math.max(1,math.ceil(#ordered/20))
+        page = math.min(page,pages)
+        count.Text = #ordered..&quot; results  ·  &quot;..page..&quot;/&quot;..pages
+        local last
+        for i=(page-1)*20+1,math.min(page*20,#ordered) do
+            local r = ordered[i]
+            if last~=r.level then
+                last=r.level
+                local title = make(body,&quot;TextLabel&quot;,&quot;Titlebar&quot;,25,string.upper(last))
+                title.Font = Enum.Font.SourceSansBold
+            end
+            local button = make(body,&quot;TextButton&quot;,&quot;Button&quot;,0,r.kind..&quot;  /  &quot;..r.path..&quot;\n&quot;..r.message..&quot;\n&quot;..table.concat(r.sizes,&quot;, &quot;)..&quot;\nTry: &quot;..r.fix)
+            button.Activated:Connect(function() locate(r.object) end)
+            local action = row(body,r.edit and 2 or 1)
+            action(&quot;Ignore&quot;,function() ignored[r.key]=true persist() render() end)
+            if r.edit then
+                action(&quot;Fix &quot;..r.edit.property,function()
+                    if busy then return end
+                    local ok,err=pcall(fix,r)
+                    if ok then scan(scope) else status.Text=tostring(err) end
+                end)
+            end
+        end
+    end
+    scan = function(selection)
+        if busy then return end
+        local opt = {}
+        for k,input in pairs(inputs) do
+            local value = tonumber(input.Text)
+            if not value or value&lt;0 or value&gt;8192 or value%1~=0 then
+                status.Text=&quot;Enter whole pixels from 0 to 8192.&quot;
+                return
+            end
+            opt[k]=value
+        end
+        pcall(function() plugin:SetSetting(prefix..&quot;Options&quot;,opt) end)
+        busy,run.Text,scope,cancel = true,&quot;Cancel&quot;,selection,false
+        clear()
+        results,page = {},1
+        render()
+        local ok,data,skips,capped = pcall(Scanner.run,scope,opt,function(s) status.Text=s end,function() return alive and not cancel end,plugin.Unloading)
+        if not alive then return end
+        busy,run.Text = false,&quot;Scan&quot;
+        if ok then
+            results=data
+            status.Text=capped and &quot;10,000 issue limit reached. Select a smaller branch.&quot; or &quot;Scan complete. &quot;..skips..&quot; non-archivable skips. Click a result to locate.&quot;
+            render()
+        else status.Text=tostring(data) end
+    end
+end
+</ProtectedString></Properties></Item></Item></roblox>
