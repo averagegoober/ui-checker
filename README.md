@@ -2,11 +2,13 @@
 
 Find clipped text, overlapping buttons, off-screen controls, small touch targets and inconsistent styles before you publish. UI Checker scans temporary copies and lists the affected screen sizes beside each finding.
 
-**[Download UI Checker.rbxmx](https://github.com/averagegoober/ui-checker/raw/refs/heads/main/UI%20Checker.rbxmx)** · [Luau source](src) · [Regression tests](Regression.luau)
+[![Download UI Checker for Roblox Studio](https://img.shields.io/badge/Download-UI%20Checker%20%28.rbxmx%29-16803c?style=for-the-badge)](https://github.com/averagegoober/ui-checker/releases/latest/download/UI.Checker.rbxmx)
+
+[Direct download](https://github.com/averagegoober/ui-checker/releases/latest/download/UI.Checker.rbxmx) · [Installation instructions](#install) · [Releases](https://github.com/averagegoober/ui-checker/releases) · [Luau source](src)
 
 ## Install
 
-1. Download the model above. If GitHub displays XML, choose **Download raw file**.
+1. Download the model above. Save **UI.Checker.rbxmx** without extracting it.
 2. Open a blank place in Roblox Studio. Right-click **ServerStorage** in Explorer, choose **Insert from File**, and select the downloaded model.
 3. Select the **UI Checker** Script with its child modules intact. Choose **Plugins → Save as Local Plugin**.
 4. Close the blank place without saving. Open your project in Edit mode and choose **Plugins → UI Checker**. Restart Studio if the toolbar hasn't refreshed.
